@@ -715,11 +715,14 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 	if modelQuotas := modelQuotaObservationPayload(auth.Provider, auth.ModelStates); len(modelQuotas) > 0 {
 		entry["model_quotas"] = modelQuotas
 	}
-	muse := !quota.v8 && strings.EqualFold(strings.TrimSpace(auth.Provider), "meta")
+	muse := strings.EqualFold(strings.TrimSpace(auth.Provider), "meta")
 	if muse {
 		if museQuotaToken(auth) != "" {
 			entry["supports_quota"] = true
 			entry["quota_provider"] = "meta"
+			if quota.v8 {
+				entry["quota_plugin_id"] = "meta"
+			}
 		}
 	} else if pluginID := quota.pluginIDs[strings.ToLower(strings.TrimSpace(auth.Provider))]; pluginID != "" {
 		entry["supports_quota"] = true

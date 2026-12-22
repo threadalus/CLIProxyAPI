@@ -280,6 +280,20 @@ func TestResetFirstEligibilityBeforeDates(t *testing.T) {
 	checkResetFirstPicks(t, cliproxyexecutor.WithDownstreamWebsocket(ctx), "mixed", auths, "y", "y")
 }
 
+func TestResetFirstRejectsUnboundAntigravityKeepalive(t *testing.T) {
+	auths := []*Auth{
+		{ID: "antigravity-a", Provider: "antigravity", Status: StatusActive},
+		{ID: "antigravity-b", Provider: "antigravity", Status: StatusActive},
+	}
+	payload := []byte(`{"request":{"labels":{"prompt_cache_keep_alive":"true"},"contents":[{"role":"user","parts":[{"text":"."}]}]}}`)
+	got, err := (&ResetFirstSelector{}).Pick(context.Background(), "antigravity", "gemini-4-carbon-high", cliproxyexecutor.Options{
+		OriginalRequest: payload,
+	}, auths)
+	if got != nil || err == nil {
+		t.Fatalf("unbound Antigravity keepalive returned auth=%v, err=%v", got, err)
+	}
+}
+
 func TestResetFirstManagerRetryExcludesTriedAuth(t *testing.T) {
 	ctx := context.Background()
 	selector := NewSessionAffinitySelector(&ResetFirstSelector{})

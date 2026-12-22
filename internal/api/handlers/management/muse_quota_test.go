@@ -37,10 +37,15 @@ func newMuseHandler(t *testing.T, auths ...*coreauth.Auth) *Handler {
 }
 
 func museRequest(h *Handler, index, extra string) *httptest.ResponseRecorder {
+	return musePluginRequest(h, index, "meta", extra)
+}
+
+func musePluginRequest(h *Handler, index, pluginID, extra string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v0/management/quota/fetch", strings.NewReader(`{"auth_index":"`+index+`"`+extra+`}`))
-	h.FetchCredentialQuota(c)
+	c.Params = gin.Params{{Key: "id", Value: pluginID}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/v8/management/plugins/"+pluginID+"/quota", strings.NewReader(`{"auth_index":"`+index+`"`+extra+`}`))
+	h.FetchPluginQuota(c)
 	return rec
 }
 
@@ -68,7 +73,7 @@ func TestMuseQuotaFiles(t *testing.T) {
 		}
 		for _, file := range list.Files {
 			id := file["id"]
-			want := !v8 && (id == "dca" || id == "legacy" || id == "storage")
+			want := id == "dca" || id == "legacy" || id == "storage"
 			if (file["supports_quota"] == true) != want || (file["quota_provider"] == "meta") != want {
 				t.Errorf("v8=%t id=%s want Muse support=%t", v8, id, want)
 			}
@@ -120,8 +125,8 @@ func TestMuseQuotaFetch(t *testing.T) {
 			req.Header.Get("Accept") != "application/json" || req.Header.Get("X-Api-Version") != "1.0.0" {
 			t.Error("unexpected Muse request")
 		}
-		if deadline, ok := req.Context().Deadline(); !ok || time.Until(deadline) > 15*time.Second {
-			t.Error("missing or excessive request deadline")
+		if _, ok := req.Context().Deadline(); ok {
+			t.Error("quota request imposed a post-connection deadline")
 		}
 		return museResponse(200, museReply), nil
 	})
@@ -153,15 +158,12 @@ func TestMuseQuotaRejectsOverrides(t *testing.T) {
 		t.Fatal("quota override reached the upstream")
 		return nil, nil
 	})
-	for _, tc := range []struct{ index, extra string }{
-		{meta.Index, `,"provider":"codex"`},
-		{meta.Index, `,"plugin_id":"other"`},
-		{other.Index, `,"provider":" Meta "`},
-		{other.Index, `,"plugin_id":"meta"`},
-		{other.Index, `,"provider":"meta","plugin_id":"other"`},
+	for _, tc := range []struct{ index, pluginID string }{
+		{meta.Index, "other"},
+		{other.Index, "meta"},
 	} {
-		if rec := museRequest(h, tc.index, tc.extra); rec.Code != http.StatusBadRequest {
-			t.Errorf("override returned %d, want 400", rec.Code)
+		if rec := musePluginRequest(h, tc.index, tc.pluginID, ""); rec.Code != http.StatusNotFound {
+			t.Errorf("plugin mismatch returned %d, want 404", rec.Code)
 		}
 	}
 }

@@ -139,8 +139,6 @@ func (h *Handler) cachedMuseQuota(ctx context.Context, auth *coreauth.Auth, toke
 }
 
 func requestMuseQuota(ctx context.Context, transport http.RoundTripper, token string) *pluginapi.QuotaFetchResponse {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.meta.ai/muse-code/key", strings.NewReader("{}"))
 	if err != nil {
 		return nil

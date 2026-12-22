@@ -27,7 +27,10 @@ type codexWeeklyUsage struct {
 // Resolve the zone outside Pick. Without zone data we cannot rank days safely.
 var resetLocation, _ = time.LoadLocation("Australia/Melbourne")
 
-func (s *ResetFirstSelector) Pick(ctx context.Context, provider, model string, _ cliproxyexecutor.Options, auths []*Auth) (*Auth, error) {
+func (s *ResetFirstSelector) Pick(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth) (*Auth, error) {
+	if isAntigravityPromptCacheKeepalive(provider, auths, opts) {
+		return nil, unboundKeepaliveError()
+	}
 	now := time.Now()
 	available, err := getSelectorAvailableAuths(ctx, auths, provider, model, now)
 	if err != nil {
