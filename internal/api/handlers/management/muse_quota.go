@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"math"
@@ -50,11 +51,12 @@ func museQuotaToken(auth *coreauth.Auth) string {
 	return token
 }
 
-// Registration and generation distinguish a replacement login at the same
-// index. No credentials, upstream responses or transport errors are cached.
+// Registration and the token fingerprint identify the login at an auth index.
+// No credentials, upstream responses or transport errors are cached.
 type museQuotaKey struct {
-	authID            string
-	epoch, generation uint64
+	authID    string
+	epoch     uint64
+	tokenHash [sha256.Size]byte
 }
 
 type museQuotaEntry struct {
@@ -95,7 +97,7 @@ func (h *Handler) currentMuseLogin(auth *coreauth.Auth, token string) bool {
 }
 
 func (h *Handler) cachedMuseQuota(ctx context.Context, auth *coreauth.Auth, token string) *pluginapi.QuotaFetchResponse {
-	key := museQuotaKey{auth.ID, auth.RegistrationEpoch, auth.Generation}
+	key := museQuotaKey{auth.ID, auth.RegistrationEpoch, sha256.Sum256([]byte(token))}
 	h.mu.Lock()
 	if !h.currentMuseLogin(auth, token) {
 		h.mu.Unlock()
