@@ -124,7 +124,7 @@ type ClaudeConfig struct {
 	// catalog. Default false keeps the translation that predates tool_search support.
 	ToolSearch bool `yaml:"tool-search" json:"tool-search"`
 	// ServerSideFallback opts cloaked Claude requests into Anthropic server-side
-	// refusal fallback injection (claude-opus-5-5 -> claude-opus-4-8 and
+	// refusal fallback injection (claude-opus-5-5/5-6 -> claude-opus-4-8 and
 	// claude-fable-5-1 -> claude-opus-5) when the request body does not already
 	// specify fallbacks. Default false leaves cross-model fallbacks omitted unless
 	// explicitly configured by the caller or payload rules.
@@ -862,6 +862,8 @@ func NormalizeRoutingStrategy(strategy string) (string, bool) {
 		return "round-robin", true
 	case "weighted-round-robin", "weightedroundrobin", "wrr":
 		return "weighted-round-robin", true
+	case "reset-first":
+		return "reset-first", true
 	case "fill-first", "fillfirst", "ff":
 		return "fill-first", true
 	default:
@@ -872,7 +874,7 @@ func NormalizeRoutingStrategy(strategy string) (string, bool) {
 // RoutingConfig configures how credentials are selected for requests.
 type RoutingConfig struct {
 	// Strategy selects the credential selection strategy.
-	// Supported values: "round-robin" (default), "weighted-round-robin", "fill-first".
+	// Supported values: "round-robin" (default), "weighted-round-robin", "fill-first", "reset-first".
 	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty"`
 
 	// SessionAffinity enables universal session-sticky routing for all clients.

@@ -390,6 +390,21 @@ func publishCatalogBytes(data []byte) ([]string, error) {
 	if errValidate := validateModelsCatalog(&parsed); errValidate != nil {
 		return nil, errValidate
 	}
+	// Keep only the missing Fleet models until the remote catalog supplies them.
+	var embedded staticModelsJSON
+	for _, id := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		if findStaticModel(parsed.Claude, id) != nil {
+			continue
+		}
+		if embedded.Claude == nil {
+			if err := json.Unmarshal(embeddedModelsJSON, &embedded); err != nil {
+				return nil, err
+			}
+		}
+		if model := findStaticModel(embedded.Claude, id); model != nil {
+			parsed.Claude = append(parsed.Claude, model)
+		}
+	}
 	modelsCatalogStore.mu.Lock()
 	old := modelsCatalogStore.data
 	if len(parsed.Meta) == 0 && old != nil {

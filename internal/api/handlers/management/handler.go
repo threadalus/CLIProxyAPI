@@ -61,6 +61,8 @@ type Handler struct {
 	pluginStoreRateLimiter  *pluginstore.GitHubRateLimiter
 	pluginReleases          pluginReleaseCache
 	authCache               managementAuthCache
+	museQuotaCache          map[museQuotaKey]*museQuotaEntry
+	museQuotaTransport      http.RoundTripper
 	siwcOAuthFactory        func(*config.Config, string) siwcOAuthService
 	siwcCommitMu            sync.Mutex
 	v8AuthUploadMu          sync.Mutex
@@ -219,6 +221,7 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 	}
 	h.mu.Lock()
 	if h.authManager != manager {
+		h.museQuotaCache = nil
 		h.authManager = manager
 	}
 	h.mu.Unlock()
