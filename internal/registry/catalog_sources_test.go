@@ -1020,3 +1020,35 @@ func TestCopilotCatalogOmissionAndEmptySection(t *testing.T) {
 		})
 	}
 }
+
+func TestClaude56CatalogRefresh(t *testing.T) {
+	original := getModels()
+	t.Cleanup(func() {
+		modelsCatalogStore.mu.Lock()
+		modelsCatalogStore.data = original
+		modelsCatalogStore.mu.Unlock()
+	})
+
+	const opus, sonnet = "claude-opus-5-6", "claude-sonnet-5-6"
+	for _, tc := range []struct {
+		payload, wantOpus, wantSonnet string
+	}{
+		{`{"claude":[{"id":"remote"}]}`, "Claude Opus 5.6", "Claude Sonnet 5.6"},
+		{`{"claude":[{"id":"remote"},{"id":"claude-opus-5-6","display_name":"New Opus"}]}`, "New Opus", "Claude Sonnet 5.6"},
+		{`{"claude":[{"id":"remote"},{"id":"claude-opus-5-6","display_name":"New Opus"},{"id":"claude-sonnet-5-6","display_name":"New Sonnet"}]}`, "New Opus", "New Sonnet"},
+	} {
+		if _, err := publishCatalogBytes([]byte(tc.payload)); err != nil {
+			t.Fatal(err)
+		}
+		models := GetClaudeModels()
+		if len(models) != 3 || findStaticModel(models, "remote") == nil {
+			t.Fatalf("expected the remote entry and exactly two 5.6 models, got %d entries after %s", len(models), tc.payload)
+		}
+		for id, want := range map[string]string{opus: tc.wantOpus, sonnet: tc.wantSonnet} {
+			model := findStaticModel(models, id)
+			if model == nil || model.DisplayName != want {
+				t.Fatalf("expected %s to be %q after refresh, got %+v", id, want, model)
+			}
+		}
+	}
+}

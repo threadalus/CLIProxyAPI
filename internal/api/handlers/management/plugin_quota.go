@@ -70,18 +70,27 @@ func (h *Handler) FetchCredentialQuota(c *gin.Context) {
 		return
 	}
 
+	h.mu.Lock()
 	auth := h.authByIndex(authIndex)
+	host := h.pluginHost
+	h.mu.Unlock()
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth not found"})
 		return
 	}
 
-	h.mu.Lock()
-	host := h.pluginHost
-	h.mu.Unlock()
-
 	pluginID := strings.TrimSpace(body.PluginID)
 	provider := strings.TrimSpace(body.Provider)
+	isMeta := strings.EqualFold(strings.TrimSpace(auth.Provider), "meta")
+	if isMeta || strings.EqualFold(provider, "meta") || strings.EqualFold(pluginID, "meta") {
+		if !isMeta || pluginID != "" || (provider != "" && !strings.EqualFold(provider, "meta")) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "quota provider does not match credential"})
+			return
+		}
+		h.fetchMuseQuota(c, auth)
+		return
+	}
+
 	if provider == "" {
 		provider = auth.Provider
 	}

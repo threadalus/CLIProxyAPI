@@ -715,7 +715,13 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 	if modelQuotas := modelQuotaObservationPayload(auth.Provider, auth.ModelStates); len(modelQuotas) > 0 {
 		entry["model_quotas"] = modelQuotas
 	}
-	if pluginID := quota.pluginIDs[strings.ToLower(strings.TrimSpace(auth.Provider))]; pluginID != "" {
+	muse := !quota.v8 && strings.EqualFold(strings.TrimSpace(auth.Provider), "meta")
+	if muse {
+		if museQuotaToken(auth) != "" {
+			entry["supports_quota"] = true
+			entry["quota_provider"] = "meta"
+		}
+	} else if pluginID := quota.pluginIDs[strings.ToLower(strings.TrimSpace(auth.Provider))]; pluginID != "" {
 		entry["supports_quota"] = true
 		entry["quota_provider"] = auth.Provider
 		if quota.v8 {
@@ -734,7 +740,7 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 		}
 	}
 	// Declarative quota_probe is only executed by the v0 quota/fetch route.
-	if !quota.v8 && auth.Metadata != nil {
+	if !quota.v8 && !muse && auth.Metadata != nil {
 		if probe, okProbe := auth.Metadata["quota_probe"]; okProbe && probe != nil {
 			entry["supports_quota"] = true
 			entry["quota_probe"] = probe
