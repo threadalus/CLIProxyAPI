@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+	log "github.com/sirupsen/logrus"
 )
 
 func museQuotaToken(auth *coreauth.Auth) string {
@@ -125,7 +127,10 @@ func (h *Handler) cachedMuseQuota(ctx context.Context, auth *coreauth.Auth, toke
 	}
 	h.mu.Unlock()
 
-	result := requestMuseQuota(ctx, transport, token)
+	result, failure := requestMuseQuota(ctx, transport, token)
+	if result == nil {
+		log.WithFields(log.Fields{"provider": "meta", "reason": failure}).Warn("Muse quota request failed")
+	}
 	h.mu.Lock()
 	entry.result = result
 	ttl := 30 * time.Second
@@ -138,10 +143,10 @@ func (h *Handler) cachedMuseQuota(ctx context.Context, auth *coreauth.Auth, toke
 	return result
 }
 
-func requestMuseQuota(ctx context.Context, transport http.RoundTripper, token string) *pluginapi.QuotaFetchResponse {
+func requestMuseQuota(ctx context.Context, transport http.RoundTripper, token string) (*pluginapi.QuotaFetchResponse, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.meta.ai/muse-code/key", strings.NewReader("{}"))
 	if err != nil {
-		return nil
+		return nil, "request_build"
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -154,18 +159,28 @@ func requestMuseQuota(ctx context.Context, transport http.RoundTripper, token st
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil
+		return nil, "transport"
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil
+		return nil, fmt.Sprintf("http_%d", resp.StatusCode)
 	}
 	const limit = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(data) > limit || !json.Valid(data) {
-		return nil
+	if err != nil {
+		return nil, "read_body"
 	}
-	return parseMuseQuota(data)
+	if len(data) > limit {
+		return nil, "response_too_large"
+	}
+	if !json.Valid(data) {
+		return nil, "invalid_json"
+	}
+	result := parseMuseQuota(data)
+	if result == nil {
+		return nil, "invalid_quota"
+	}
+	return result, ""
 }
 
 func museNumber(field ojson.Result) (float64, bool) {
