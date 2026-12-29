@@ -1,9 +1,13 @@
 package executor
 
 import (
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 )
 
 func TestClaude56ModelPredicates(t *testing.T) {
@@ -90,6 +94,15 @@ func TestClaude56CLIBetas(t *testing.T) {
 	}
 }
 
+func claude56SignedThinkingDoc(t *testing.T, model, thinking string) *ojson.Doc {
+	t.Helper()
+	doc := ojson.NewDoc(preservedThinkingReplayPayload(model))
+	if errSet := doc.SetRaw("thinking", thinking); errSet != nil {
+		t.Fatal(errSet)
+	}
+	return doc
+}
+
 func TestClaude56ThinkingOnlyAdaptiveAcceptsBlockBinding(t *testing.T) {
 	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, tc := range []struct {
@@ -103,22 +116,102 @@ func TestClaude56ThinkingOnlyAdaptiveAcceptsBlockBinding(t *testing.T) {
 			{name: "between_tools", thinking: `{"type":"between_tools"}`, wantBinding: false},
 		} {
 			t.Run(model+"_"+tc.name, func(t *testing.T) {
-				payload := []byte(`{"model":"` + model + `","thinking":` + tc.thinking + `, "messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"thinking","thinking":"earlier","signature":"` + preservedThinkingTestSignature + `"}]},{"role":"user","content":"continue"}]}`)
-				raw := applyClaudePreservedThinkingBinding(payload)
-				if got := ojson.GetBytes(raw, "thinking.block_binding").Exists(); got != tc.wantBinding {
-					t.Fatalf("binding before normalization = %t, want %t", got, tc.wantBinding)
+				doc := claude56SignedThinkingDoc(t, model, tc.thinking)
+				if got := applyClaudePreservedThinkingBindingDoc(doc); got != tc.wantBinding {
+					t.Fatalf("applyClaudePreservedThinkingBindingDoc() = %t, want %t; body=%s", got, tc.wantBinding, doc.String())
 				}
-				// With 5.6 in the catalog, manual budgets and disabled thinking
-				// are converted to adaptive effort before the binding step.
-				seenBody, _ := runClaudeExecutorCapture(t, nil, "", false, model, payload)
-				mode := ojson.GetBytes(seenBody, "thinking.type").String()
-				if tc.name != "between_tools" && mode != "adaptive" {
-					t.Fatalf("outgoing thinking.type = %q, want adaptive", mode)
+				if !tc.wantBinding {
+					if got := doc.Get("thinking").Raw; got != tc.thinking {
+						t.Fatalf("thinking = %s, want unchanged %s", got, tc.thinking)
+					}
+					return
 				}
-				if got := ojson.GetBytes(seenBody, "thinking.block_binding").Exists(); got != (mode == "adaptive") {
-					t.Fatalf("outgoing thinking.type = %q, binding = %t", mode, got)
+				if got := doc.Get("thinking.block_binding.prefix_mismatch_behavior").String(); got != "drop_block" {
+					t.Fatalf("thinking.block_binding.prefix_mismatch_behavior = %q, want drop_block", got)
 				}
 			})
 		}
+	}
+}
+
+func TestClaude56ThinkingNormalizesBeforeBlockBinding(t *testing.T) {
+	reg := registry.GetGlobalRegistry()
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		t.Run(model, func(t *testing.T) {
+			clientID := t.Name()
+			reg.RegisterClient(clientID, "claude", []*registry.ModelInfo{{
+				ID:   model,
+				Type: "claude",
+				Thinking: &registry.ThinkingSupport{
+					Levels:         []string{"low", "medium", "high", "xhigh", "max"},
+					ZeroAllowed:    false,
+					DynamicAllowed: true,
+				},
+			}})
+			t.Cleanup(func() { reg.UnregisterClient(clientID) })
+
+			for _, tc := range []struct {
+				name       string
+				thinking   string
+				wantEffort string
+			}{
+				{name: "enabled", thinking: `{"type":"enabled","budget_tokens":2048}`, wantEffort: "medium"},
+				{name: "disabled", thinking: `{"type":"disabled"}`, wantEffort: "low"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					doc := claude56SignedThinkingDoc(t, model, tc.thinking)
+					body, _ := runClaudeExecutorCapture(t, nil, "", false, model, doc.Bytes())
+					thinking := ojson.GetBytes(body, "thinking")
+					if got := thinking.Get("type").String(); got != "adaptive" {
+						t.Fatalf("thinking.type = %q, want adaptive; body=%s", got, body)
+					}
+					if got := ojson.GetBytes(body, "output_config.effort").String(); got != tc.wantEffort {
+						t.Fatalf("output_config.effort = %q, want %q; body=%s", got, tc.wantEffort, body)
+					}
+					if thinking.Get("budget_tokens").Exists() {
+						t.Fatalf("unexpected thinking.budget_tokens; body=%s", body)
+					}
+					if got := thinking.Get("block_binding.prefix_mismatch_behavior").String(); got != "drop_block" {
+						t.Fatalf("thinking.block_binding.prefix_mismatch_behavior = %q, want drop_block; body=%s", got, body)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestClaude56DefaultFingerprintBaselineMeets21354(t *testing.T) {
+	if got := helps.DefaultClaudeVersion(nil); got != "2.1.354" {
+		t.Fatalf("DefaultClaudeVersion(nil) = %q, want 2.1.354", got)
+	}
+
+	const userText = "hello 5.6"
+	wantFP := computeFingerprint(userText, "2.1.354")
+	wantBillingPrefix := "x-anthropic-billing-header: cc_version=2.1.354." + wantFP + "; cc_entrypoint=cli;"
+
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		t.Run(model, func(t *testing.T) {
+			payload := []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"` + userText + `"}]}`)
+			body, headers := runClaudeExecutorCapture(t, nil, "always", false, model, payload)
+
+			if got := headers.Get("User-Agent"); got != "claude-cli/2.1.354 (external, cli)" {
+				t.Fatalf("User-Agent = %q, want claude-cli/2.1.354 (external, cli)", got)
+			}
+			gotBilling := ojson.GetBytes(body, "system.0.text").String()
+			if !strings.HasPrefix(gotBilling, wantBillingPrefix) {
+				t.Fatalf("system.0.text = %q, want prefix %q", gotBilling, wantBillingPrefix)
+			}
+		})
+	}
+
+	// Ensure existing native Claude Code 2.1.351 clients remain accepted under the 2.1.354 baseline.
+	nativeHeaders := http.Header{
+		"User-Agent":     {"claude-cli/2.1.351 (external, cli)"},
+		"X-App":          {"cli"},
+		"Anthropic-Beta": {"claude-code-20250219"},
+	}
+	nativePayload := []byte(`{"model":"claude-sonnet-5-5","messages":[{"role":"user","content":"hi"}],"metadata":{"user_id":"{\"device_id\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"account_uuid\":\"\",\"session_id\":\"11111111-2222-4333-8444-555555555555\"}"}}`)
+	if det := helps.DetectClaudeCodeRequest(nativeHeaders, nativePayload, false); !det.Confirmed {
+		t.Fatalf("DetectClaudeCodeRequest(2.1.351) confirmed = false, want true to preserve 2.1.321+ compatibility")
 	}
 }
