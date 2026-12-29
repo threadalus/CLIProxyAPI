@@ -18,28 +18,11 @@ import (
 )
 
 type convertAntigravityGeminiParams struct {
-	SawResponse         bool
-	SawFinishReason     bool
-	ModelVersion        string
-	ResponseID          string
-	UsageMetadata       []byte
-	ToolNameMap         map[string]string
-	ToolNameMapResolved bool
-}
-
-// toolNameMap resolves the sanitized-to-original tool name map at most once per stream,
-// caching a nil result when no tool required renaming.
-func (p *convertAntigravityGeminiParams) toolNameMap(originalRequestRawJSON []byte) map[string]string {
-	if p == nil {
-		return util.DisambiguatedToolNameMap(originalRequestRawJSON)
-	}
-	if !p.ToolNameMapResolved {
-		if p.ToolNameMap == nil {
-			p.ToolNameMap = util.DisambiguatedToolNameMap(originalRequestRawJSON)
-		}
-		p.ToolNameMapResolved = true
-	}
-	return p.ToolNameMap
+	SawResponse     bool
+	SawFinishReason bool
+	ModelVersion    string
+	ResponseID      string
+	UsageMetadata   []byte
 }
 
 // observe records the metadata required to synthesize a faithful terminal chunk
@@ -154,7 +137,7 @@ func ConvertAntigravityResponseToGemini(ctx context.Context, _ string, originalR
 
 	if alt, ok := ctx.Value("alt").(string); ok {
 		var chunk []byte
-		nameMap := state.toolNameMap(originalRequestRawJSON)
+		nameMap := util.DisambiguatedToolNameMap(originalRequestRawJSON)
 		if alt == "" {
 			if response := util.GetGJSONBytesNoCopy(rawJSON, "response"); response.Exists() {
 				chunk = geminiResponseBytes(rawJSON, response)
