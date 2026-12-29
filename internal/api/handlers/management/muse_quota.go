@@ -51,6 +51,10 @@ func museQuotaToken(auth *coreauth.Auth) string {
 	return token
 }
 
+func parseLastRefreshValue(value any) (time.Time, bool) {
+	return coreauth.LastRefreshTimestampFromMetadata(map[string]any{"last_refresh": value})
+}
+
 // Registration and the token fingerprint identify the login at an auth index.
 // No credentials, upstream responses or transport errors are cached.
 type museQuotaKey struct {
