@@ -181,6 +181,34 @@ func TestAntigravityStaticAndDeprecatedRoutesWithoutLiveDescriptors(t *testing.T
 	}
 }
 
+func TestAntigravityStaticModelPreservedForDisabledSentinel(t *testing.T) {
+	const id = "gemini-4-neon"
+	static := []*metadata.ModelInfo{{ID: id, DisplayName: "Gemini 4 Neon"}}
+	hints := sdkauth.AntigravityModelCapabilityHints{
+		ModelIDs:            map[string]struct{}{"gemini-4-carbon": {}},
+		UnavailableModelIDs: map[string]struct{}{id + "-disabled": {}},
+	}
+	public, candidates := publication.BuildAntigravityCatalog(static, hints, publication.AntigravityOptions{})
+	for name, models := range map[string][]*metadata.ModelInfo{"public": public, "candidates": candidates} {
+		if len(models) != 1 || models[0].ID != id || models[0].DisplayName != static[0].DisplayName {
+			t.Fatalf("%s static model = %+v, want %q", name, models, id)
+		}
+	}
+}
+
+func TestAntigravityStaticModelExcludedForExactUnavailableID(t *testing.T) {
+	const id = "gemini-4-neon"
+	static := []*metadata.ModelInfo{{ID: id}}
+	hints := sdkauth.AntigravityModelCapabilityHints{
+		ModelIDs:            map[string]struct{}{id: {}},
+		UnavailableModelIDs: map[string]struct{}{id: {}},
+	}
+	public, candidates := publication.BuildAntigravityCatalog(static, hints, publication.AntigravityOptions{})
+	if len(public) != 0 || len(candidates) != 0 {
+		t.Fatalf("exactly unavailable static model published: public=%+v candidates=%+v", public, candidates)
+	}
+}
+
 func TestAntigravityCatalogIsolation(t *testing.T) {
 	const family = "gemini-4-neon"
 	const low = family + "-low"
