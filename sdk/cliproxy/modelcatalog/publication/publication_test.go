@@ -196,6 +196,28 @@ func TestAntigravityStaticModelPreservedForDisabledSentinel(t *testing.T) {
 	}
 }
 
+func TestAntigravityVariantPreservedForFamilyDisabledSentinel(t *testing.T) {
+	const id = "gemini-4-neon-xhigh"
+	static := []*metadata.ModelInfo{{ID: id, DisplayName: "Gemini 4 Neon"}}
+	hints := sdkauth.AntigravityModelCapabilityHints{
+		ModelIDs:            map[string]struct{}{"gemini-4-hydrogen-xhigh": {}},
+		UnavailableModelIDs: map[string]struct{}{"gemini-4-neon-disabled": {}},
+	}
+	public, candidates := publication.BuildAntigravityCatalog(static, hints, publication.AntigravityOptions{})
+	for name, models := range map[string][]*metadata.ModelInfo{"public": public, "candidates": candidates} {
+		found := false
+		for _, model := range models {
+			if model != nil && model.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("%s static variant = %+v, want %q", name, models, id)
+		}
+	}
+}
+
 func TestAntigravityStaticModelExcludedForExactUnavailableID(t *testing.T) {
 	const id = "gemini-4-neon"
 	static := []*metadata.ModelInfo{{ID: id}}

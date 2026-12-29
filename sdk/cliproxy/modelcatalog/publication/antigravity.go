@@ -95,7 +95,14 @@ func (c *antigravityCatalog) listedStaticModel(id string) bool {
 	if _, blocked := c.UnavailableModelIDs[id]; blocked {
 		return false
 	}
-	_, sentinel := c.UnavailableModelIDs[id+"-disabled"]
+	if _, sentinel := c.UnavailableModelIDs[id+"-disabled"]; sentinel {
+		return true
+	}
+	family, _, ok := antigravitycatalog.BareGeminiFamilyID(id)
+	if !ok || family == id {
+		return false
+	}
+	_, sentinel := c.UnavailableModelIDs[family+"-disabled"]
 	return sentinel
 }
 
