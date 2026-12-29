@@ -22,27 +22,6 @@ var (
 	dataTag = []byte("data:")
 )
 
-type compatThoughtSignatureContextKey struct{}
-
-const claudeGeminiCompatSignatureCarrierPrefix = "cpa-claude-gemini-sig-v1:"
-
-// WithCompatThoughtSignature enables compatibility-mode thoughtSignature
-// preservation for Claude-to-Gemini response translation.
-func WithCompatThoughtSignature(ctx context.Context, enabled bool) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, compatThoughtSignatureContextKey{}, enabled)
-}
-
-func compatThoughtSignatureEnabled(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	enabled, _ := ctx.Value(compatThoughtSignatureContextKey{}).(bool)
-	return enabled
-}
-
 // ConvertAnthropicResponseToGeminiParams holds parameters for response conversion
 // It also carries minimal streaming state across calls to assemble tool_use input_json_delta.
 // This structure maintains state information needed for proper conversion of streaming responses
@@ -57,13 +36,9 @@ type ConvertAnthropicResponseToGeminiParams struct {
 
 	// Streaming state for tool_use assembly
 	// Keyed by content_block index from Claude SSE events
-	ToolUseNames             map[int]string           // function/tool name per block index
-	ToolUseArgs              map[int]*strings.Builder // accumulates partial_json across deltas
-	ToolUseIDs               map[int]string           // tool use ID per block index
-	PendingToolCallSignature string                   // compat-mode thoughtSignature awaiting attachment to the first functionCall
-	HasPendingThinkingSig    bool                     // compat-mode signature from content_block_start awaiting block stop
-	PendingThinkingIdx       int                      // content_block index for PendingThinkingSig
-	PendingThinkingSig       string                   // encoded compat-mode signature deferred until block stop
+	ToolUseNames map[int]string           // function/tool name per block index
+	ToolUseArgs  map[int]*strings.Builder // accumulates partial_json across deltas
+	ToolUseIDs   map[int]string           // tool use ID per block index
 }
 
 // ConvertClaudeResponseToGemini converts Claude Code streaming response format to Gemini format.
@@ -80,7 +55,7 @@ type ConvertAnthropicResponseToGeminiParams struct {
 //
 // Returns:
 //   - [][]byte: A slice of Gemini-compatible JSON responses
-func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
+func ConvertClaudeResponseToGemini(_ context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	if *param == nil {
 		*param = &ConvertAnthropicResponseToGeminiParams{
 			Model:      modelName,
@@ -88,8 +63,6 @@ func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, origin
 			ResponseID: "",
 		}
 	}
-	compat := compatThoughtSignatureEnabled(ctx)
-	params := (*param).(*ConvertAnthropicResponseToGeminiParams)
 
 	if !bytes.HasPrefix(rawJSON, dataTag) {
 		return [][]byte{}
@@ -119,35 +92,17 @@ func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, origin
 	}
 	_ = templateDoc.Set("createTime", time.Unix((*param).(*ConvertAnthropicResponseToGeminiParams).CreatedAt, 0).Format(time.RFC3339Nano))
 
-	flushDeferredThinkingSig := func(doc *ojson.Doc) bool {
-		if !compat || !params.HasPendingThinkingSig {
-			return false
-		}
-		partDoc := ojson.NewDocString(`{"thought":true,"thoughtSignature":""}`)
-		_ = partDoc.Set("thoughtSignature", params.PendingThinkingSig)
-		_ = doc.SetRawBytes("candidates.0.content.parts.-1", partDoc.Bytes())
-		params.HasPendingThinkingSig = false
-		params.PendingThinkingIdx = 0
-		params.PendingThinkingSig = ""
-		return true
-	}
-
 	switch eventType {
 	case "message_start":
 		// Initialize response with message metadata when a new message begins
-		params.PendingToolCallSignature = ""
-		params.HasPendingThinkingSig = false
-		params.PendingThinkingIdx = 0
-		params.PendingThinkingSig = ""
 		if message := root.Get("message"); message.Exists() {
-			params.ResponseID = strings.Clone(message.Get("id").String())
-			params.Model = strings.Clone(message.Get("model").String())
+			(*param).(*ConvertAnthropicResponseToGeminiParams).ResponseID = strings.Clone(message.Get("id").String())
+			(*param).(*ConvertAnthropicResponseToGeminiParams).Model = strings.Clone(message.Get("model").String())
 		}
 		return [][]byte{}
 
 	case "content_block_start":
 		// Start of a content block - record tool_use name by index for functionCall assembly
-		hasStartParts := flushDeferredThinkingSig(templateDoc)
 		if cb := root.Get("content_block"); cb.Exists() {
 			if cb.Get("type").String() == "tool_use" {
 				idx := int(root.Get("index").Int())
@@ -164,31 +119,13 @@ func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, origin
 					(*param).(*ConvertAnthropicResponseToGeminiParams).ToolUseIDs[idx] = strings.Clone(toolID)
 				}
 			} else if cb.Get("type").String() == "thinking" {
-				if compat {
-					if thinkingText := cb.Get("thinking"); thinkingText.Exists() && thinkingText.String() != "" {
-						thinkingPartDoc := ojson.NewDocString(`{"thought":true,"text":""}`)
-						_ = thinkingPartDoc.Set("text", thinkingText.String())
-						_ = templateDoc.SetRawBytes("candidates.0.content.parts.-1", thinkingPartDoc.Bytes())
-						hasStartParts = true
-					}
-					if sig := cb.Get("signature"); sig.Exists() && sig.String() != "" {
-						if encodedSig := encodeClaudeGeminiCompatThoughtSignature(sig.String()); encodedSig != "" {
-							params.PendingToolCallSignature = strings.Clone(encodedSig)
-							params.HasPendingThinkingSig = true
-							params.PendingThinkingIdx = int(root.Get("index").Int())
-							params.PendingThinkingSig = strings.Clone(encodedSig)
-						}
-					}
-				} else if sig := cb.Get("signature"); sig.Exists() && sig.String() != "" {
+				if sig := cb.Get("signature"); sig.Exists() && sig.String() != "" {
 					if thinkingPart := geminiCompatibleThoughtSignaturePart(sig.String()); len(thinkingPart) > 0 {
 						_ = templateDoc.SetRawBytes("candidates.0.content.parts.-1", thinkingPart)
 						return [][]byte{templateDoc.Bytes()}
 					}
 				}
 			}
-		}
-		if hasStartParts {
-			return [][]byte{templateDoc.Bytes()}
 		}
 		return [][]byte{}
 
@@ -201,7 +138,6 @@ func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, origin
 			case "text_delta":
 				// Regular text content delta for normal response text
 				if text := delta.Get("text"); text.Exists() && text.String() != "" {
-					flushDeferredThinkingSig(templateDoc)
 					textPart := []byte(`{"text":""}`)
 					textPart, _ = ojson.SetBytes(textPart, "text", text.String())
 					_ = templateDoc.SetRawBytes("candidates.0.content.parts.-1", textPart)
@@ -215,25 +151,11 @@ func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, origin
 				}
 			case "signature_delta":
 				if sig := delta.Get("signature"); sig.Exists() && sig.String() != "" {
-					if compat {
-						if thinkingPart, encodedSig := geminiCompatThoughtSignaturePart(sig.String()); len(thinkingPart) > 0 {
-							params.PendingToolCallSignature = strings.Clone(encodedSig)
-							if params.HasPendingThinkingSig && params.PendingThinkingIdx == int(root.Get("index").Int()) {
-								params.HasPendingThinkingSig = false
-								params.PendingThinkingIdx = 0
-								params.PendingThinkingSig = ""
-							}
-							_ = templateDoc.SetRawBytes("candidates.0.content.parts.-1", thinkingPart)
-						} else {
-							return [][]byte{}
-						}
-					} else if thinkingPart := geminiCompatibleThoughtSignaturePart(sig.String()); len(thinkingPart) > 0 {
+					if thinkingPart := geminiCompatibleThoughtSignaturePart(sig.String()); len(thinkingPart) > 0 {
 						_ = templateDoc.SetRawBytes("candidates.0.content.parts.-1", thinkingPart)
 					} else {
 						return [][]byte{}
 					}
-				} else if compat {
-					return [][]byte{}
 				}
 			case "input_json_delta":
 				// Tool use input delta - accumulate partial_json by index for later assembly at content_block_stop
@@ -256,12 +178,8 @@ func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, origin
 		return [][]byte{templateDoc.Bytes()}
 
 	case "content_block_stop":
-		// End of content block - finalize thinking signatures or tool calls if any
+		// End of content block - finalize tool calls if any
 		idx := int(root.Get("index").Int())
-		if compat && params.HasPendingThinkingSig && params.PendingThinkingIdx == idx {
-			flushDeferredThinkingSig(templateDoc)
-			return [][]byte{templateDoc.Bytes()}
-		}
 		// Claude's content_block_stop often doesn't include content_block payload (see docs/response-claude.txt)
 		// So we finalize using accumulated state captured during content_block_start and input_json_delta.
 		name := ""
@@ -289,10 +207,6 @@ func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, origin
 			if toolID != "" {
 				_ = fcDoc.Set("functionCall.id", toolID)
 			}
-			if compat && params.PendingToolCallSignature != "" {
-				_ = fcDoc.Set("thoughtSignature", params.PendingToolCallSignature)
-				params.PendingToolCallSignature = ""
-			}
 			_ = templateDoc.SetRawBytes("candidates.0.content.parts.-1", fcDoc.Bytes())
 			// Do not set candidates.0.finishReason here; message_delta emits the authoritative finishReason.
 			outBytes := templateDoc.Bytes()
@@ -313,7 +227,6 @@ func ConvertClaudeResponseToGemini(ctx context.Context, modelName string, origin
 
 	case "message_delta":
 		// Handle message-level changes (like stop reason and usage information)
-		flushDeferredThinkingSig(templateDoc)
 		_ = templateDoc.Set("candidates.0.finishReason", "STOP")
 		if delta := root.Get("delta"); delta.Exists() {
 			if stopReason := delta.Get("stop_reason"); stopReason.Exists() && stopReason.String() == "max_tokens" {
@@ -424,8 +337,7 @@ func (u *claudeGeminiUsageTokens) merge(usage ojson.Result) {
 //
 // Returns:
 //   - []byte: A Gemini-compatible JSON response containing all message content and metadata
-func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
-	compat := compatThoughtSignatureEnabled(ctx)
+func ConvertClaudeResponseToGeminiNonStream(_ context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
 	rawJSON, _ = translatorcommon.ClaudeMessagesJSONToSSE(rawJSON)
 
 	// Base Gemini response template for non-streaming with default values
@@ -473,30 +385,6 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 	var finishReason string
 	var responseID string
 	var createdAt int64
-	var compatThinkingText strings.Builder
-	compatThinkingOpen := false
-	compatThinkingIdx := -1
-	compatThinkingSig := ""
-	flushCompatThinking := func() {
-		if !compatThinkingOpen {
-			return
-		}
-		thinkingText := compatThinkingText.String()
-		thinkingSig := compatThinkingSig
-		compatThinkingOpen = false
-		compatThinkingIdx = -1
-		compatThinkingText.Reset()
-		compatThinkingSig = ""
-		if thinkingText == "" && thinkingSig == "" {
-			return
-		}
-		thoughtPartDoc := ojson.NewDoc([]byte(`{"thought":true,"text":""}`))
-		_ = thoughtPartDoc.Set("text", thinkingText)
-		if thinkingSig != "" {
-			_ = thoughtPartDoc.Set("thoughtSignature", thinkingSig)
-		}
-		allParts = append(allParts, thoughtPartDoc.Bytes())
-	}
 
 	for _, eventData := range streamingEvents {
 		if len(eventData) == 0 {
@@ -509,8 +397,6 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 		switch eventType {
 		case "message_start":
 			// Extract response metadata including ID, model, creation time, and initial usage
-			flushCompatThinking()
-			newParam.PendingToolCallSignature = ""
 			if message := root.Get("message"); message.Exists() {
 				responseID = message.Get("id").String()
 				newParam.ResponseID = responseID
@@ -525,9 +411,6 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 
 		case "content_block_start":
 			// Prepare for content block; record tool_use name by index for later functionCall assembly
-			if compat {
-				flushCompatThinking()
-			}
 			idx := int(root.Get("index").Int())
 			if cb := root.Get("content_block"); cb.Exists() {
 				if cb.Get("type").String() == "tool_use" {
@@ -544,19 +427,7 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 						newParam.ToolUseIDs[idx] = toolID
 					}
 				} else if cb.Get("type").String() == "thinking" {
-					if compat {
-						compatThinkingOpen = true
-						compatThinkingIdx = idx
-						if thinkingText := cb.Get("thinking"); thinkingText.Exists() && thinkingText.String() != "" {
-							compatThinkingText.WriteString(thinkingText.String())
-						}
-						if sig := cb.Get("signature"); sig.Exists() && sig.String() != "" {
-							if encodedSig := encodeClaudeGeminiCompatThoughtSignature(sig.String()); encodedSig != "" {
-								compatThinkingSig = strings.Clone(encodedSig)
-								newParam.PendingToolCallSignature = strings.Clone(encodedSig)
-							}
-						}
-					} else if sig := cb.Get("signature"); sig.Exists() && sig.String() != "" {
+					if sig := cb.Get("signature"); sig.Exists() && sig.String() != "" {
 						if partJSON := geminiCompatibleThoughtSignaturePart(sig.String()); len(partJSON) > 0 {
 							allParts = append(allParts, partJSON)
 						}
@@ -573,9 +444,6 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 				case "text_delta":
 					// Process regular text content
 					if text := delta.Get("text"); text.Exists() && text.String() != "" {
-						if compat {
-							flushCompatThinking()
-						}
 						partJSON := []byte(`{"text":""}`)
 						partJSON, _ = ojson.SetBytes(partJSON, "text", text.String())
 						allParts = append(allParts, partJSON)
@@ -583,34 +451,13 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 				case "thinking_delta":
 					// Process reasoning/thinking content
 					if text := delta.Get("thinking"); text.Exists() && text.String() != "" {
-						if compat {
-							idx := int(root.Get("index").Int())
-							if compatThinkingOpen && compatThinkingIdx != idx {
-								flushCompatThinking()
-							}
-							compatThinkingOpen = true
-							compatThinkingIdx = idx
-							compatThinkingText.WriteString(text.String())
-						} else {
-							partJSON := []byte(`{"thought":true,"text":""}`)
-							partJSON, _ = ojson.SetBytes(partJSON, "text", text.String())
-							allParts = append(allParts, partJSON)
-						}
+						partJSON := []byte(`{"thought":true,"text":""}`)
+						partJSON, _ = ojson.SetBytes(partJSON, "text", text.String())
+						allParts = append(allParts, partJSON)
 					}
 				case "signature_delta":
 					if sig := delta.Get("signature"); sig.Exists() && sig.String() != "" {
-						if compat {
-							if encodedSig := encodeClaudeGeminiCompatThoughtSignature(sig.String()); encodedSig != "" {
-								idx := int(root.Get("index").Int())
-								if compatThinkingOpen && compatThinkingIdx != idx {
-									flushCompatThinking()
-								}
-								compatThinkingOpen = true
-								compatThinkingIdx = idx
-								compatThinkingSig = strings.Clone(encodedSig)
-								newParam.PendingToolCallSignature = strings.Clone(encodedSig)
-							}
-						} else if partJSON := geminiCompatibleThoughtSignaturePart(sig.String()); len(partJSON) > 0 {
+						if partJSON := geminiCompatibleThoughtSignaturePart(sig.String()); len(partJSON) > 0 {
 							allParts = append(allParts, partJSON)
 						}
 					}
@@ -632,9 +479,6 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 		case "content_block_stop":
 			// Handle tool use completion by assembling accumulated arguments
 			idx := int(root.Get("index").Int())
-			if compat && compatThinkingOpen && compatThinkingIdx == idx {
-				flushCompatThinking()
-			}
 			// Claude's content_block_stop often doesn't include content_block payload (see docs/response-claude.txt)
 			// So we finalize using accumulated state captured during content_block_start and input_json_delta.
 			name := ""
@@ -661,10 +505,6 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 				}
 				if toolID != "" {
 					_ = fcDoc.Set("functionCall.id", toolID)
-				}
-				if compat && newParam.PendingToolCallSignature != "" {
-					_ = fcDoc.Set("thoughtSignature", newParam.PendingToolCallSignature)
-					newParam.PendingToolCallSignature = ""
 				}
 				allParts = append(allParts, fcDoc.Bytes())
 				// cleanup used state for this index
@@ -704,11 +544,8 @@ func ConvertClaudeResponseToGeminiNonStream(ctx context.Context, modelName strin
 		_ = templateDoc.Set("createTime", time.Unix(createdAt, 0).Format(time.RFC3339Nano))
 	}
 
-	flushCompatThinking()
-
-	// Consolidate consecutive text parts (and thinking parts outside compat mode,
-	// where thinking blocks are already assembled along Claude content-block boundaries).
-	consolidatedParts := consolidatePartsWithMode(allParts, !compat)
+	// Consolidate consecutive text parts and thinking parts for cleaner output
+	consolidatedParts := consolidateParts(allParts)
 
 	// Set the consolidated parts array
 	if len(consolidatedParts) > 0 {
@@ -764,68 +601,11 @@ func geminiCompatibleThoughtSignaturePart(rawSignature string) []byte {
 	return partDoc.Bytes()
 }
 
-// encodeClaudeGeminiCompatThoughtSignature formats an upstream Claude thinking
-// signature for Gemini's bytes-typed thoughtSignature wire field under
-// compatibility mode. Standard padded base64 signatures pass through verbatim;
-// unpadded or non-base64 opaque tokens are wrapped in a versioned carrier so
-// Gemini SDK []byte decoding succeeds and request replay recovers the exact value.
-func encodeClaudeGeminiCompatThoughtSignature(rawSignature string) string {
-	trimmed := strings.TrimSpace(rawSignature)
-	if trimmed == "" || sigcompat.IsCodexCommentarySignatureMarker(trimmed) {
-		return ""
-	}
-	if rawSignature == trimmed && !strings.ContainsAny(rawSignature, "\r\n") {
-		if decoded, errDecode := base64.StdEncoding.DecodeString(rawSignature); errDecode == nil &&
-			len(decoded) > 0 &&
-			base64.StdEncoding.EncodeToString(decoded) == rawSignature &&
-			!bytes.HasPrefix(decoded, []byte(claudeGeminiCompatSignatureCarrierPrefix)) {
-			return rawSignature
-		}
-	}
-	return base64.StdEncoding.EncodeToString([]byte(claudeGeminiCompatSignatureCarrierPrefix + rawSignature))
-}
-
-// decodeClaudeGeminiCompatThoughtSignature recovers the upstream Claude thinking
-// signature from a Gemini thoughtSignature field in compatibility mode.
-func decodeClaudeGeminiCompatThoughtSignature(rawSignature string) string {
-	trimmed := strings.TrimSpace(rawSignature)
-	if trimmed == "" {
-		return ""
-	}
-	if !strings.ContainsAny(trimmed, "\r\n") {
-		if decoded, errDecode := base64.StdEncoding.DecodeString(trimmed); errDecode == nil && bytes.HasPrefix(decoded, []byte(claudeGeminiCompatSignatureCarrierPrefix)) {
-			unwrapped := string(decoded[len(claudeGeminiCompatSignatureCarrierPrefix):])
-			if sigcompat.IsCodexCommentarySignatureMarker(strings.TrimSpace(unwrapped)) {
-				return ""
-			}
-			return unwrapped
-		}
-	}
-	if sigcompat.IsCodexCommentarySignatureMarker(trimmed) {
-		return ""
-	}
-	return rawSignature
-}
-
-func geminiCompatThoughtSignaturePart(rawSignature string) ([]byte, string) {
-	signature := encodeClaudeGeminiCompatThoughtSignature(rawSignature)
-	if signature == "" {
-		return nil, ""
-	}
-	partDoc := ojson.NewDocString(`{"thought":true,"thoughtSignature":""}`)
-	_ = partDoc.Set("thoughtSignature", signature)
-	return partDoc.Bytes(), signature
-}
-
 // consolidateParts merges consecutive text parts and thinking parts to create a cleaner response.
 // This function processes the parts array to combine adjacent text elements and thinking elements
 // into single consolidated parts, which results in a more readable and efficient response structure.
 // Tool calls and other non-text parts are preserved as separate elements.
 func consolidateParts(parts [][]byte) [][]byte {
-	return consolidatePartsWithMode(parts, true)
-}
-
-func consolidatePartsWithMode(parts [][]byte, mergeThoughts bool) [][]byte {
 	if len(parts) == 0 {
 		return parts
 	}
@@ -873,7 +653,7 @@ func consolidatePartsWithMode(parts [][]byte, mergeThoughts bool) [][]byte {
 		}
 
 		thought := part.Get("thought")
-		if mergeThoughts && thought.Exists() && thought.Type == ojson.True {
+		if thought.Exists() && thought.Type == ojson.True {
 			// This is a thinking part - flush any pending text first
 			flushText() // Flush any pending text first
 
@@ -885,8 +665,7 @@ func consolidatePartsWithMode(parts [][]byte, mergeThoughts bool) [][]byte {
 				currentThoughtSignature = sig.String()
 				hasThought = true
 			}
-		} else if (!thought.Exists() || thought.Type != ojson.True) && part.Get("text").Exists() && part.Get("text").Type == ojson.String {
-			text := part.Get("text")
+		} else if text := part.Get("text"); text.Exists() && text.Type == ojson.String {
 			// This is a regular text part - flush any pending thought first
 			flushThought() // Flush any pending thought first
 
