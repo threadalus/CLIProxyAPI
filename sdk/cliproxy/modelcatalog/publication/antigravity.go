@@ -49,7 +49,7 @@ func BuildAntigravityCatalog(static []*ModelInfo, hints sdkauth.AntigravityModel
 			continue
 		}
 		id := sdkauth.NormalizeAntigravityModelID(m.ID)
-		if !catalog.listedStaticModel(id) {
+		if _, ok := hints.ModelIDs[id]; hints.ModelIDs != nil && !ok {
 			continue
 		}
 		if !catalog.allowed(id) {
@@ -80,30 +80,6 @@ func (c *antigravityCatalog) allowed(id string) bool {
 		return c.business && listed
 	}
 	return true
-}
-
-// listedStaticModel keeps a static route when Cloud Code reports the provider's
-// disabled sentinel (for example, gemini-4-neon-disabled) instead of the route
-// ID itself. An exact unavailable route still stays hidden.
-func (c *antigravityCatalog) listedStaticModel(id string) bool {
-	if c.ModelIDs == nil {
-		return true
-	}
-	if _, listed := c.ModelIDs[id]; listed {
-		return true
-	}
-	if _, blocked := c.UnavailableModelIDs[id]; blocked {
-		return false
-	}
-	if _, sentinel := c.UnavailableModelIDs[id+"-disabled"]; sentinel {
-		return true
-	}
-	family, _, ok := antigravitycatalog.BareGeminiFamilyID(id)
-	if !ok || family == id {
-		return false
-	}
-	_, sentinel := c.UnavailableModelIDs[family+"-disabled"]
-	return sentinel
 }
 
 func applyAntigravityFetchedModelCapabilities(models []*ModelInfo, hints antigravityCatalog) []*ModelInfo {
