@@ -53,10 +53,26 @@ func (h *GeminiAPIHandler) Models() []map[string]any {
 	return modelRegistry.GetAvailableModels("gemini")
 }
 
+var geminiScopedModelProviders = []string{
+	Gemini,
+	GeminiInteractions,
+	"vertex",
+	"aistudio",
+	Antigravity,
+	GoogleUltra,
+}
+
+func (h *GeminiAPIHandler) listedModels() []map[string]any {
+	if cfg := h.CurrentConfig(); cfg != nil && cfg.Client.OwnModelsOnly {
+		return registry.GetGlobalRegistry().GetAvailableModelsByProviders("gemini", geminiScopedModelProviders...)
+	}
+	return h.Models()
+}
+
 // GeminiModels handles the Gemini models listing endpoint.
 // It returns a JSON response containing available Gemini models and their specifications.
 func (h *GeminiAPIHandler) GeminiModels(c *gin.Context) {
-	rawModels := h.Models()
+	rawModels := h.listedModels()
 	normalizedModels := make([]map[string]any, 0, len(rawModels))
 	defaultMethods := []string{"generateContent"}
 	for _, model := range rawModels {
@@ -103,7 +119,7 @@ func (h *GeminiAPIHandler) GeminiGetHandler(c *gin.Context) {
 	action := strings.TrimPrefix(request.Action, "/")
 
 	// Get dynamic models from the global registry and find the matching one
-	availableModels := h.Models()
+	availableModels := h.listedModels()
 	var targetModel map[string]any
 
 	for _, model := range availableModels {

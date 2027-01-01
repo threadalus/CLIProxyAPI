@@ -147,6 +147,10 @@ func (c *SDKConfig) TLSHandshakeTimeout() time.Duration {
 
 // ClientConfig configures client-facing compatibility behavior.
 type ClientConfig struct {
+	// OwnModelsOnly limits each native client's model list to models its own
+	// provider serves. Plain OpenAI-compatible /v1/models stays complete.
+	OwnModelsOnly bool `yaml:"own-models-only" json:"own-models-only"`
+
 	Codex  CodexClientConfig  `yaml:"codex" json:"codex"`
 	Claude ClaudeClientConfig `yaml:"claude" json:"claude"`
 }

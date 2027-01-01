@@ -446,6 +446,10 @@ requests:
 
 # Client-facing compatibility settings apply to both OAuth and API-key routes.
 client:
+  # When true, Claude Code, Codex, Gemini, Grok and Muse Code only list models served by
+  # their own provider. Plain OpenAI-compatible /v1/models always lists everything.
+  # This only changes model lists; it does not block requests that name another model.
+  own-models-only: false
   codex:
     # When false (default), only models that natively declare freeform apply_patch advertise it.
     # When true, non-template and bridged models supported by every routing executor also advertise "freeform".

@@ -1917,6 +1917,100 @@ func (r *ModelRegistry) GetAvailableModelCatalogByProvider(provider string) []Av
 	return result
 }
 
+// GetAvailableModelInfosByProviders returns cloned metadata for all currently
+// available models backed by at least one of the specified providers in
+// deterministic model ID order. Provider-specific metadata (InfoByProvider)
+// from the highest-priority matching available provider is preferred over Info.
+func (r *ModelRegistry) GetAvailableModelInfosByProviders(providers ...string) []*ModelInfo {
+	if r == nil || len(providers) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(providers))
+	for _, provider := range providers {
+		provider = strings.ToLower(strings.TrimSpace(provider))
+		if provider != "" {
+			allowed[provider] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+
+	type availableModelEntry struct {
+		key  string
+		id   string
+		info *ModelInfo
+	}
+
+	now := r.now()
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+
+	entries := make([]availableModelEntry, 0, len(r.models))
+	for modelID, registration := range r.models {
+		available, _ := modelRegistrationAvailability(registration, now)
+		if !available || registration == nil || registration.Info == nil {
+			continue
+		}
+		matchedProvider := ""
+		for _, avail := range r.availableProvidersForRegistrationLocked(registration, now) {
+			if _, ok := allowed[avail]; ok {
+				matchedProvider = avail
+				break
+			}
+		}
+		if matchedProvider == "" {
+			continue
+		}
+		info := registration.Info
+		if registration.InfoByProvider != nil && registration.InfoByProvider[matchedProvider] != nil {
+			info = registration.InfoByProvider[matchedProvider]
+		}
+		id := info.ID
+		if id == "" {
+			id = modelID
+		}
+		entries = append(entries, availableModelEntry{
+			key:  modelID,
+			id:   id,
+			info: CloneModelInfo(info),
+		})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		leftTrim := strings.TrimSpace(entries[i].id)
+		rightTrim := strings.TrimSpace(entries[j].id)
+		if leftTrim != rightTrim {
+			return leftTrim < rightTrim
+		}
+		if entries[i].id != entries[j].id {
+			return entries[i].id < entries[j].id
+		}
+		return entries[i].key < entries[j].key
+	})
+
+	result := make([]*ModelInfo, 0, len(entries))
+	for _, entry := range entries {
+		result = append(result, entry.info)
+	}
+	return result
+}
+
+// GetAvailableModelsByProviders returns currently available models backed by at
+// least one of the specified providers, formatted for handlerType in
+// deterministic model ID order.
+func (r *ModelRegistry) GetAvailableModelsByProviders(handlerType string, providers ...string) []map[string]any {
+	infos := r.GetAvailableModelInfosByProviders(providers...)
+	models := make([]map[string]any, 0, len(infos))
+	for _, info := range infos {
+		model := r.convertModelToMap(info, handlerType)
+		if model != nil {
+			models = append(models, model)
+		}
+	}
+	return models
+}
+
 func (r *ModelRegistry) availableProvidersForRegistrationLocked(registration *ModelRegistration, now time.Time) []string {
 	if registration == nil || len(registration.Providers) == 0 {
 		return nil
