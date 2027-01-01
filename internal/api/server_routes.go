@@ -757,6 +757,8 @@ func (s *Server) handleGrokModels(c *gin.Context) {
 			return
 		}
 		models = grokModelsFromHomeEntries(entries)
+	} else if cfg := s.getConfig(); cfg != nil && cfg.Client.OwnModelsOnly {
+		models = grokModelsFromRegistryInfos(registry.GetGlobalRegistry().GetAvailableModelInfosByProviders("xai", "grok"))
 	} else {
 		models = grokModelsFromRegistryInfos(registry.GetGlobalRegistry().GetAvailableModelInfos())
 	}

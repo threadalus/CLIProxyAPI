@@ -181,7 +181,7 @@ func (h *Handler) HandleModels(c *gin.Context) {
 		return
 	}
 
-	var homeEnabled bool
+	var homeEnabled, ownModelsOnly bool
 	var homeLoader HomeModelsLoader
 	var listWriter ModelListWriter
 
@@ -193,6 +193,7 @@ func (h *Handler) HandleModels(c *gin.Context) {
 		listWriter = h.modelListWriter
 		h.mu.RUnlock()
 		homeEnabled = (authManager != nil && authManager.HomeEnabled()) || (cfg != nil && cfg.Home.Enabled)
+		ownModelsOnly = cfg != nil && cfg.Client.OwnModelsOnly
 	}
 
 	var inputs []ModelInput
@@ -206,6 +207,8 @@ func (h *Handler) HandleModels(c *gin.Context) {
 		if !ok {
 			return
 		}
+	} else if ownModelsOnly {
+		inputs = ModelInputsFromGlobalRegistryForProviders(registry.GetGlobalRegistry(), "meta", "muse")
 	} else {
 		inputs = ModelInputsFromGlobalRegistry(registry.GetGlobalRegistry())
 	}
@@ -227,10 +230,33 @@ func (h *Handler) HandleModels(c *gin.Context) {
 // ModelInputsFromGlobalRegistry extracts ModelInput entries from reg, preserving
 // per-provider route metadata so conflicting capabilities merge conservatively.
 func ModelInputsFromGlobalRegistry(reg *registry.ModelRegistry) []ModelInput {
+	return modelInputsFromGlobalRegistry(reg, nil)
+}
+
+// ModelInputsFromGlobalRegistryForProviders extracts ModelInput entries from reg
+// limited to models and routes backed by at least one of the specified providers.
+func ModelInputsFromGlobalRegistryForProviders(reg *registry.ModelRegistry, providers ...string) []ModelInput {
+	return modelInputsFromGlobalRegistry(reg, providers)
+}
+
+func modelInputsFromGlobalRegistry(reg *registry.ModelRegistry, allowedProviders []string) []ModelInput {
 	if reg == nil {
 		return nil
 	}
-	infos := reg.GetAvailableModelInfos()
+	var allowed map[string]struct{}
+	var infos []*registry.ModelInfo
+	if len(allowedProviders) > 0 {
+		allowed = make(map[string]struct{}, len(allowedProviders))
+		for _, provider := range allowedProviders {
+			provider = strings.ToLower(strings.TrimSpace(provider))
+			if provider != "" {
+				allowed[provider] = struct{}{}
+			}
+		}
+		infos = reg.GetAvailableModelInfosByProviders(allowedProviders...)
+	} else {
+		infos = reg.GetAvailableModelInfos()
+	}
 	inputs := ModelInputsFromRegistry(infos)
 	for i := range inputs {
 		providers := reg.GetModelProviders(inputs[i].ID)
@@ -239,6 +265,11 @@ func ModelInputsFromGlobalRegistry(reg *registry.ModelRegistry) []ModelInput {
 		}
 		routes := make([]ModelRoute, 0, len(providers))
 		for _, provider := range providers {
+			if allowed != nil {
+				if _, ok := allowed[strings.ToLower(strings.TrimSpace(provider))]; !ok {
+					continue
+				}
+			}
 			pInfo := reg.GetModelInfo(inputs[i].ID, provider)
 			if pInfo == nil {
 				continue
