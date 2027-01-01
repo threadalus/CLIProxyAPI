@@ -449,6 +449,7 @@ client:
   # When true, Claude Code, Codex, Gemini, Grok and Muse Code only list models served by
   # their own provider. Plain OpenAI-compatible /v1/models always lists everything.
   # This only changes model lists; it does not block requests that name another model.
+  # It has no effect in Home mode, where Home supplies the lists.
   own-models-only: false
   codex:
     # When false (default), only models that natively declare freeform apply_patch advertise it.

@@ -149,6 +149,7 @@ func (c *SDKConfig) TLSHandshakeTimeout() time.Duration {
 type ClientConfig struct {
 	// OwnModelsOnly limits each native client's model list to models its own
 	// provider serves. Plain OpenAI-compatible /v1/models stays complete.
+	// It has no effect in Home mode, where Home supplies the lists.
 	OwnModelsOnly bool `yaml:"own-models-only" json:"own-models-only"`
 
 	Codex  CodexClientConfig  `yaml:"codex" json:"codex"`
